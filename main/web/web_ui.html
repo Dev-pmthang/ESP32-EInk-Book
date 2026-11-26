@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ESP32-S3 E-Ink Reader</title>
+<style>
+:root{--bg:#f4f5f7;--card:#fff;--fg:#111827;--muted:#6b7280;--acc:#111827;--bd:#e5e7eb}
+*{box-sizing:border-box;font-family:system-ui,-apple-system,sans-serif}
+body{margin:0;background:var(--bg);color:var(--fg)}
+header{background:var(--acc);color:#fff;padding:14px 18px;display:flex;justify-content:space-between;align-items:center}
+header h1{margin:0;font-size:1.1rem}
+nav{display:flex;gap:6px;flex-wrap:wrap;padding:10px 14px;background:#fff;border-bottom:1px solid var(--bd)}
+nav button{border:1px solid var(--bd);background:#fff;padding:8px 12px;border-radius:8px;cursor:pointer;font-weight:600;font-size:.85rem}
+nav button.active{background:var(--acc);color:#fff;border-color:var(--acc)}
+main{max-width:900px;margin:16px auto;padding:0 12px}
+.tab{display:none}.tab.active{display:block}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:16px;margin-bottom:14px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}
+.stat{padding:10px;background:var(--bg);border-radius:8px}
+.stat .k{font-size:.75rem;color:var(--muted)}.stat .v{font-size:1rem;font-weight:700;margin-top:2px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0}
+input,select{padding:8px 10px;border:1px solid var(--bd);border-radius:8px;font-size:.9rem;width:100%}
+.btn{background:var(--acc);color:#fff;border:none;padding:9px 14px;border-radius:8px;cursor:pointer;font-weight:600}
+.btn.sec{background:#e5e7eb;color:#111}
+.btn.red{background:#dc2626}
+progress{width:100%;height:14px;margin-top:8px}
+table{width:100%;border-collapse:collapse;font-size:.88rem}
+th,td{padding:8px;border-bottom:1px solid var(--bd);text-align:left}
+.msg{font-size:.85rem;color:var(--muted);margin-top:6px}
+canvas.epd-prev{border:2px solid #111;border-radius:6px;image-rendering:pixelated;background:#fff}
+</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+</head>
+<body>
+<header><h1>ESP32-S3 E-Ink Reader</h1><span id="hdr_ip">...</span></header>
+<nav>
+  <button class="active" onclick="showTab('dash',this)">Dashboard</button>
+  <button onclick="showTab('files',this)">Files</button>
+  <button onclick="showTab('pdf',this)">PDF Reader</button>
+  <button onclick="showTab('gif',this)">GIF Player</button>
+  <button onclick="showTab('ota',this)">OTA</button>
+  <button onclick="showTab('cfg',this)">Settings</button>
+</nav>
+<main>
+  <section id="dash" class="tab active">
+    <div class="card"><h3>System &amp; Memory</h3><div class="grid" id="dash_stats"></div></div>
+  </section>
+
+  <section id="files" class="tab">
+    <div class="card">
+      <h3>Upload PDF / GIF</h3>
+      <input type="file" id="file_in" accept=".pdf,.gif">
+      <div class="row"><button class="btn" onclick="uploadFile()">Upload to Storage</button></div>
+      <progress id="file_prog" value="0" max="100"></progress>
+      <div class="msg" id="file_msg"></div>
+    </div>
+    <div class="card">
+      <h3>Stored Files</h3>
+      <table><thead><tr><th>Name</th><th>Type</th><th>Size</th><th>Actions</th></tr></thead><tbody id="file_list"></tbody></table>
+    </div>
+  </section>
+
+  <section id="pdf" class="tab">
+    <div class="card">
+      <h3>PDF.js Reader (Tieng Viet &amp; Full Layout 200x200)</h3>
+      <div class="row">
+        <label style="flex:1">Chon PDF tu may tinh/dien thoai:<input type="file" id="pdfjs_local" accept=".pdf" onchange="loadPdfJsLocal(this.files[0])"></label>
+      </div>
+      <div class="row">
+        <select id="pdf_sel" style="flex:1"></select>
+        <button class="btn" onclick="loadPdfJsStored()">Open via PDF.js</button>
+        <button class="btn sec" onclick="openPdf()">On-Device (ASCII)</button>
+      </div>
+      <div class="row">
+        <button class="btn sec" onclick="pdfJsPrev()">Prev</button>
+        <button class="btn" onclick="pdfJsNext()">Next</button>
+        <input type="number" id="pdf_pg" min="1" placeholder="Page #" style="width:80px">
+        <button class="btn sec" onclick="pdfJsGoto()">Go</button>
+        <button class="btn sec" onclick="pdfJsRender(true)">Full Refresh</button>
+      </div>
+      <div class="row">
+        <label style="width:auto">Mode:
+          <select id="pdfjs_dither" style="width:auto" onchange="pdfJsSub=0;pdfJsRender(false)">
+            <option value="reflow">Chu Lon Tieng Viet (Reflow)</option>
+            <option value="thresh">Layout Zoom (Text Sharp)</option>
+            <option value="dither">Layout Zoom (Dither)</option>
+          </select>
+        </label>
+        <label style="width:auto">Font/Zoom:
+          <input type="number" id="pdfjs_zoom" value="16" step="1" min="1" max="32" style="width:70px" onchange="pdfJsRender(false)">
+        </label>
+        <label style="width:auto">Threshold:
+          <input type="number" id="pdfjs_thr" value="165" min="50" max="230" style="width:70px" onchange="pdfJsRender(false)">
+        </label>
+      </div>
+      <div class="row" id="pan_row">
+        <button class="btn sec" onclick="panBy(-0.15,0)">◀</button>
+        <button class="btn sec" onclick="panBy(0,-0.15)">▲</button>
+        <button class="btn sec" onclick="panBy(0,0.15)">▼</button>
+        <button class="btn sec" onclick="panBy(0.15,0)">▶</button>
+        <button class="btn sec" onclick="panX=0;panY=0;pdfJsRender(false)">Reset Pan</button>
+      </div>
+      <div class="row">
+        <canvas id="pdf_prev" class="epd-prev" width="200" height="200"></canvas>
+        <div>
+          <div class="msg" id="pdfjs_info">Chon file PDF de doc (ho tro day du Tieng Viet).</div>
+          <div class="msg" id="pdf_status"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="gif" class="tab">
+    <div class="card">
+      <h3>GIF Player Controls</h3>
+      <div class="row">
+        <select id="gif_sel"></select>
+        <button class="btn" onclick="openGif()">Load &amp; Play</button>
+      </div>
+      <div class="row">
+        <button class="btn" onclick="api('/api/gif/play')">Play</button>
+        <button class="btn sec" onclick="api('/api/gif/pause')">Pause</button>
+        <button class="btn sec" onclick="api('/api/gif/restart')">Restart</button>
+        <button class="btn red" onclick="api('/api/media/stop')">Stop</button>
+      </div>
+      <div class="msg" id="gif_status">Idle</div>
+    </div>
+  </section>
+
+  <section id="ota" class="tab">
+    <div class="card">
+      <h3>Firmware OTA Update</h3>
+      <input type="file" id="ota_in" accept=".bin">
+      <div class="row"><button class="btn" onclick="uploadOta()">Flash Firmware (.bin)</button></div>
+      <progress id="ota_prog" value="0" max="100"></progress>
+      <div class="msg" id="ota_msg"></div>
+    </div>
+  </section>
+
+  <section id="cfg" class="tab">
+    <div class="card">
+      <h3>Wi-Fi &amp; Display Settings</h3>
+      <div class="row">
+        <button class="btn sec" onclick="scanWifi()">Scan Wi-Fi</button>
+        <select id="wifi_list" style="flex:1" onchange="if(this.value)c_sta_ssid.value=this.value"><option value="">-- Bam Scan Wi-Fi --</option></select>
+      </div>
+      <div class="msg" id="wifi_scan_msg"></div>
+      <label>STA SSID<input id="c_sta_ssid"></label>
+      <label>STA Password<input id="c_sta_pass" type="password"></label>
+      <label>AP SSID<input id="c_ap_ssid"></label>
+      <label>AP Password (min 8 chars)<input id="c_ap_pass" type="password"></label>
+      <label>GIF Interval (ms, min 200)<input id="c_gif_iv" type="number" min="200"></label>
+      <label>Full Refresh Every N Frames<input id="c_gif_fr" type="number" min="1"></label>
+      <div class="row"><button class="btn" onclick="saveCfg()">Save &amp; Apply</button></div>
+      <div class="msg" id="cfg_msg"></div>
+    </div>
+  </section>
+</main>
+<script>
+if(window.pdfjsLib){pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';}
+let pdfDoc=null,pdfPage=1,pdfName='',pdfJsSub=0,pdfJsSubTotal=1,panX=0,panY=0;
+
+function showTab(id,b){document.querySelectorAll('.tab').forEach(t=>t.classList.remove('active'));document.querySelectorAll('nav button').forEach(x=>x.classList.remove('active'));document.getElementById(id).classList.add('active');b.classList.add('active');if(id==='files'||id==='pdf'||id==='gif')loadFiles();if(id==='cfg')loadCfg();}
+async function api(u,m='POST',body=null){const r=await fetch(u,{method:m,body});refresh();return r.json().catch(()=>({}));}
+async function refresh(){
+  try{
+    const s=await (await fetch('/api/status')).json();
+    document.getElementById('hdr_ip').textContent=(s.sta_connected?s.sta_ip:s.ap_ip)+' | v'+s.fw_ver;
+    const items=[
+      ['Wi-Fi STA',s.sta_connected?`${s.sta_ssid} (${s.sta_ip}, ${s.sta_rssi}dBm)`:'Disconnected'],
+      ['Wi-Fi AP',`${s.ap_ssid} (${s.ap_ip}, ${s.ap_clients} clients)`],
+      ['Internal SRAM',`${(s.sram_free/1024).toFixed(1)} KB free (min ${(s.sram_min/1024).toFixed(1)} KB)`],
+      ['PSRAM',`${(s.psram_free/1024).toFixed(0)} / ${(s.psram_total/1024).toFixed(0)} KB`],
+      ['Storage',`${(s.fs_free/1024).toFixed(0)} / ${(s.fs_total/1024).toFixed(0)} KB`],
+      ['SPI / Refresh',`${(s.spi_hz/1e6).toFixed(1)} MHz | ${s.spi_us} us | ${s.refresh_ms} ms`],
+      ['OTA Partition',`${s.ota_part} (uptime ${s.uptime}s)`],
+      ['Active Media',`${s.mode}: ${s.active_file||'-'}`]
+    ];
+    document.getElementById('dash_stats').innerHTML=items.map(([k,v])=>`<div class="stat"><div class="k">${k}</div><div class="v">${v}</div></div>`).join('');
+    document.getElementById('pdf_status').textContent=s.mode==='PDF'?`On-Device: ${s.active_file} (${s.pdf_page+1}/${s.pdf_total})`:'';
+    document.getElementById('gif_status').textContent=s.mode==='GIF'?`${s.active_file} - Frame ${s.gif_frame} (${s.gif_playing?'Playing':'Paused'}, ${(s.gif_us/1000).toFixed(1)} ms)`:'Idle';
+  }catch(e){}
+}
+async function loadFiles(){
+  const list=await (await fetch('/api/files')).json();
+  document.getElementById('file_list').innerHTML=list.map(f=>`<tr><td>${f.name}</td><td>${f.type}</td><td>${(f.size/1024).toFixed(1)} KB</td><td><button class="btn sec" onclick="openMedia('${f.type}','${encodeURIComponent(f.name)}')">Open</button> <button class="btn red" onclick="delFile('${f.type}','${encodeURIComponent(f.name)}')">Del</button></td></tr>`).join('');
+  document.getElementById('pdf_sel').innerHTML=list.filter(f=>f.type==='pdf').map(f=>`<option value="${f.name}">${f.name}</option>`).join('');
+  document.getElementById('gif_sel').innerHTML=list.filter(f=>f.type==='gif').map(f=>`<option value="${f.name}">${f.name}</option>`).join('');
+}
+function openMedia(t,n){api(t==='pdf'?'/api/pdf/open?name='+n:'/api/gif/open?name='+n);}
+async function delFile(t,n){await fetch(`/api/file?type=${t}&name=${n}`,{method:'DELETE'});loadFiles();}
+function openPdf(){const n=document.getElementById('pdf_sel').value;if(n)api('/api/pdf/open?name='+encodeURIComponent(n));}
+function openGif(){const n=document.getElementById('gif_sel').value;if(n)api('/api/gif/open?name='+encodeURIComponent(n));}
+
+async function loadPdfJsFromBytes(ab,name){
+  if(!window.pdfjsLib){document.getElementById('pdfjs_info').textContent='Khong tai duoc PDF.js (can ket noi Internet/STA lan dau).';return;}
+  document.getElementById('pdfjs_info').textContent='Dang mo PDF...';
+  pdfDoc=await pdfjsLib.getDocument({data:ab}).promise;
+  pdfName=name;pdfPage=1;pdfJsSub=0;panX=0;panY=0;
+  await pdfJsRender(true);
+}
+async function loadPdfJsLocal(file){if(!file)return;loadPdfJsFromBytes(await file.arrayBuffer(),file.name);}
+async function loadPdfJsStored(){
+  const n=document.getElementById('pdf_sel').value;if(!n)return;
+  const r=await fetch('/api/file/download?name='+encodeURIComponent(n));
+  if(!r.ok){document.getElementById('pdfjs_info').textContent='Khong tai duoc file tu ESP32';return;}
+  loadPdfJsFromBytes(await r.arrayBuffer(),n);
+}
+function panBy(dx,dy){panX=Math.max(0,Math.min(1,panX+dx));panY=Math.max(0,Math.min(1,panY+dy));pdfJsRender(false);}
+function pdfJsPrev(){
+  if(!pdfDoc)return;
+  if(document.getElementById('pdfjs_dither').value==='reflow'&&pdfJsSub>0){pdfJsSub--;pdfJsRender(false);return;}
+  if(pdfPage>1){pdfPage--;pdfJsSub=0;panY=0;pdfJsRender((pdfPage%10)===0);}
+}
+function pdfJsNext(){
+  if(!pdfDoc)return;
+  if(document.getElementById('pdfjs_dither').value==='reflow'&&pdfJsSub+1<pdfJsSubTotal){pdfJsSub++;pdfJsRender(false);return;}
+  if(pdfPage<pdfDoc.numPages){pdfPage++;pdfJsSub=0;panY=0;pdfJsRender((pdfPage%10)===0);}
+}
+function pdfJsGoto(){
+  if(!pdfDoc){const p=document.getElementById('pdf_pg').value;if(p)api('/api/pdf/goto?page='+p);return;}
+  const p=parseInt(document.getElementById('pdf_pg').value||'1',10);
+  if(p>=1&&p<=pdfDoc.numPages){pdfPage=p;pdfJsSub=0;panX=0;panY=0;pdfJsRender(true);}
+}
+function wrapLines(ctx,text,maxW){
+  const lines=[];
+  for(const para of text.split(/\n/)){
+    const words=para.trim().split(/\s+/).filter(Boolean);
+    if(!words.length){lines.push('');continue;}
+    let cur=words[0];
+    for(let i=1;i<words.length;i++){
+      const test=cur+' '+words[i];
+      if(ctx.measureText(test).width<=maxW)cur=test;
+      else{lines.push(cur);cur=words[i];}
+    }
+    lines.push(cur);
+  }
+  return lines;
+}
+async function pdfJsRender(forceFull){
+  if(!pdfDoc)return;
+  const page=await pdfDoc.getPage(pdfPage);
+  const mode=document.getElementById('pdfjs_dither').value;
+  const prev=document.getElementById('pdf_prev');
+  const pctx=prev.getContext('2d');pctx.fillStyle='#fff';pctx.fillRect(0,0,200,200);
+  let val=parseFloat(document.getElementById('pdfjs_zoom').value||'16');
+
+  if(mode==='reflow'){
+    const fsz=Math.max(10,Math.min(28,Math.round(val<8?16:val)));
+    const tc=await page.getTextContent();
+    let txt='',lastY=null;
+    for(const it of tc.items){
+      const y=it.transform?it.transform[5]:0;
+      if(lastY!==null&&Math.abs(y-lastY)>fsz*0.4)txt+='\n';
+      else if(txt&&!txt.endsWith(' ')&&!txt.endsWith('\n'))txt+=' ';
+      txt+=it.str;lastY=y;
+    }
+    pctx.font=`${fsz}px sans-serif`;pctx.fillStyle='#000';pctx.textBaseline='top';
+    const lh=Math.round(fsz*1.28);
+    const lines=wrapLines(pctx,txt,188);
+    const perPage=Math.max(1,Math.floor(178/lh));
+    pdfJsSubTotal=Math.max(1,Math.ceil(lines.length/perPage));
+    if(pdfJsSub>=pdfJsSubTotal)pdfJsSub=pdfJsSubTotal-1;
+    const slice=lines.slice(pdfJsSub*perPage,(pdfJsSub+1)*perPage);
+    pctx.fillStyle='#000';pctx.fillRect(0,0,200,16);
+    pctx.fillStyle='#fff';pctx.font='bold 10px sans-serif';
+    pctx.fillText(`Tr.${pdfPage}/${pdfDoc.numPages} (${pdfJsSub+1}/${pdfJsSubTotal})`,4,3);
+    pctx.fillStyle='#000';pctx.font=`${fsz}px sans-serif`;
+    slice.forEach((ln,i)=>pctx.fillText(ln,6,20+i*lh));
+  }else{
+    const zoom=Math.max(1.0,Math.min(6.0,val>6?2.0:val));
+    const vp0=page.getViewport({scale:1});
+    const renderScale=Math.max(200/vp0.width,200/vp0.height)*zoom*2.0;
+    const vp=page.getViewport({scale:renderScale});
+    const tmp=document.createElement('canvas');tmp.width=Math.ceil(vp.width);tmp.height=Math.ceil(vp.height);
+    const tctx=tmp.getContext('2d');tctx.fillStyle='#fff';tctx.fillRect(0,0,tmp.width,tmp.height);
+    await page.render({canvasContext:tctx,viewport:vp}).promise;
+    const srcW=Math.round(tmp.width/zoom);
+    const srcH=Math.min(tmp.height,srcW);
+    const sx=Math.round((tmp.width-srcW)*panX);
+    const sy=Math.round((tmp.height-srcH)*panY);
+    pctx.drawImage(tmp,sx,sy,srcW,srcH,0,0,200,200);
+  }
+
+  const img=pctx.getImageData(0,0,200,200);
+  const d=img.data;
+  const gray=new Float32Array(200*200);
+  for(let i=0;i<40000;i++)gray[i]=0.299*d[i*4]+0.587*d[i*4+1]+0.114*d[i*4+2];
+
+  const thr=parseInt(document.getElementById('pdfjs_thr').value||'165',10);
+  const fb=new Uint8Array(5000);fb.fill(0xFF);
+
+  for(let y=0;y<200;y++){
+    for(let x=0;x<200;x++){
+      const idx=y*200+x;
+      const old=gray[idx];
+      const white=old>=thr;
+      const nv=white?255:0;
+      if(!white)fb[y*25+(x>>3)]&=~(0x80>>(x&7));
+      d[idx*4]=d[idx*4+1]=d[idx*4+2]=nv;d[idx*4+3]=255;
+      if(mode==='dither'){
+        const err=old-nv;
+        if(x+1<200)gray[idx+1]+=err*7/16;
+        if(y+1<200){
+          if(x>0)gray[idx+199]+=err*3/16;
+          gray[idx+200]+=err*5/16;
+          if(x+1<200)gray[idx+201]+=err*1/16;
+        }
+      }
+    }
+  }
+  pctx.putImageData(img,0,0);
+  const subTxt=mode==='reflow'?` (${pdfJsSub+1}/${pdfJsSubTotal})`:'';
+  document.getElementById('pdfjs_info').textContent=`${pdfName} — Trang ${pdfPage}/${pdfDoc.numPages}${subTxt} (dang gui...)`;
+  const r=await fetch('/api/display/frame1bit?mode='+(forceFull?'full':'partial'),{method:'POST',body:fb});
+  document.getElementById('pdfjs_info').textContent=r.ok?`${pdfName} — Trang ${pdfPage}/${pdfDoc.numPages}${subTxt}`:'Loi gui frame len ESP32';
+  fetch(`/api/reading/state?book=${encodeURIComponent(pdfName)}&page=${pdfPage-1}&total=${pdfDoc.numPages}`,{method:'POST'}).catch(()=>{});
+}
+
+function streamPut(url,file,progEl,msgEl){
+  if(!file){msgEl.textContent='Select a file first';return;}
+  const x=new XMLHttpRequest();x.open('POST',url,true);
+  x.upload.onprogress=e=>{if(e.lengthComputable)progEl.value=Math.round(e.loaded*100/e.total);};
+  x.onload=()=>{msgEl.textContent=x.status===200?x.responseText:'Error '+x.status+': '+x.responseText;loadFiles();refresh();};
+  x.onerror=()=>{msgEl.textContent='Upload failed';};
+  msgEl.textContent='Uploading...';x.send(file);
+}
+function uploadFile(){const f=document.getElementById('file_in').files[0];streamPut('/api/upload?name='+encodeURIComponent(f?f.name:''),f,document.getElementById('file_prog'),document.getElementById('file_msg'));}
+function uploadOta(){const f=document.getElementById('ota_in').files[0];streamPut('/api/ota',f,document.getElementById('ota_prog'),document.getElementById('ota_msg'));}
+async function loadCfg(){const c=await (await fetch('/api/settings')).json();c_sta_ssid.value=c.sta_ssid||'';c_sta_pass.value=c.sta_pass||'';c_ap_ssid.value=c.ap_ssid||'';c_ap_pass.value=c.ap_pass||'';c_gif_iv.value=c.gif_iv||700;c_gif_fr.value=c.gif_fr||15;}
+async function scanWifi(){
+  const m=document.getElementById('wifi_scan_msg');m.textContent='Dang quet Wi-Fi...';
+  try{
+    const aps=await (await fetch('/api/wifi/scan')).json();
+    const sel=document.getElementById('wifi_list');
+    sel.innerHTML='<option value="">-- Chon mang Wi-Fi ('+aps.length+') --</option>'+aps.map(a=>`<option value="${a.ssid}">${a.ssid} (${a.rssi} dBm${a.open?'':' 🔒'})</option>`).join('');
+    m.textContent=`Tim thay ${aps.length} mang Wi-Fi.`;
+  }catch(e){m.textContent='Loi quet Wi-Fi';}
+}
+async function saveCfg(){
+  const body=new URLSearchParams({sta_ssid:c_sta_ssid.value,sta_pass:c_sta_pass.value,ap_ssid:c_ap_ssid.value,ap_pass:c_ap_pass.value,gif_iv:c_gif_iv.value,gif_fr:c_gif_fr.value}).toString();
+  const r=await fetch('/api/settings',{method:'POST',body});
+  document.getElementById('cfg_msg').textContent=await r.text();
+}
+refresh();setInterval(refresh,3000);
+</script>
+</body>
+</html>

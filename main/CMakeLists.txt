@@ -1,0 +1,37 @@
+idf_component_register(
+    SRCS
+        "main.c"
+        "epd_ssd1681.c"
+        "core/mem_mgr.c"
+        "core/storage_mgr.c"
+        "core/display_mgr.c"
+        "core/sys_monitor.c"
+        "net/wifi_mgr.c"
+        "net/ota_mgr.c"
+        "media/gif_decoder.c"
+        "media/pdf_engine.c"
+        "media/media_mgr.c"
+        "web/web_server.c"
+    INCLUDE_DIRS
+        "."
+        "core"
+        "net"
+        "media"
+        "web"
+    EMBED_TXTFILES
+        "web/web_ui.html"
+    PRIV_REQUIRES
+        esp_driver_spi
+        esp_driver_gpio
+        esp_timer
+        esp_psram
+        esp_wifi
+        esp_netif
+        esp_event
+        esp_http_server
+        app_update
+        nvs_flash
+        fatfs
+        wear_levelling
+        esp_rom
+)
